@@ -4,7 +4,7 @@ import './FileUpload.css';
 
 const API_URL = 'http://localhost:5000/api';
 
-function FileUpload({ onUploadSuccess }) {
+function FileUpload({ onUploadSuccess, previewRows = 20 }) {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
@@ -78,7 +78,8 @@ function FileUpload({ onUploadSuccess }) {
     formData.append('file', file);
 
     try {
-      const response = await axios.post(`${API_URL}/upload`, formData, {
+      const response = await axios.post(`${API_URL}/upload?preview_rows=${previewRows}`,
+        formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
@@ -187,7 +188,7 @@ function FileUpload({ onUploadSuccess }) {
 
           {uploadResult.preview && (
             <div className="data-preview">
-              <h4>Preview (First 10 rows):</h4>
+              <h4>Preview (First {previewRows} rows):</h4>
               <div className="table-wrapper">
                 <table>
                   <thead>

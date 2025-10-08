@@ -98,7 +98,12 @@ function App() {
         </div>
 
         {/* Tab Content */}
-        {activeTab === 'messages' ? (
+        {activeTab === 'upload' ? (
+          <FileUpload
+            onUploadSuccess={handleUploadSuccess}
+            previewRows={20}
+            />
+        ) : (
           <>
             {/* Message Form */}
             <form onSubmit={handleSubmit} className="input-form">
@@ -137,8 +142,6 @@ function App() {
               )}
             </div>
           </>
-        ) : (
-          <FileUpload onUploadSuccess={handleUploadSuccess} />
         )}
       </div>
     </div>

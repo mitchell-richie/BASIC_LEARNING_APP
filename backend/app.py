@@ -136,7 +136,14 @@ def health_check():
 
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
-    """Handle file upload with better error handling"""
+    """Handle file upload with configurable preview"""
+    
+    # Get preview rows from query parameter, default to 20
+    preview_rows = request.args.get('preview_rows', default=20, type=int)
+    
+    # Limit preview rows to reasonable range (e.g., max 100)
+    preview_rows = min(preview_rows, 100)
+    preview_rows = max(preview_rows, 1)  # At least 1 row
     try:
         # Check if file is present
         if 'file' not in request.files:
@@ -266,7 +273,7 @@ def upload_file():
             upload_id = database.save_upload(filename, file_type, df)
             
             # Prepare response with preview
-            preview_df = df.head(10).copy()
+            preview_df = df.head(preview_rows).copy()
             
             # Convert preview data to JSON-serializable format
             preview_records = []

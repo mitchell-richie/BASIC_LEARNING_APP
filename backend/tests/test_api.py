@@ -309,10 +309,10 @@ class TestAPI:
         assert data['success'] == False
         assert '10,000' in data['error']
     
-    def test_upload_preview_limited_to_10_rows(self, client):
-        """Test that preview only shows first 10 rows"""
-        # Create CSV with 20 rows
-        rows = ['id,name'] + [f'{i},Name{i}' for i in range(20)]
+    def test_upload_preview_limited_to_20_rows(self, client):
+        """Test that preview only shows first 20 rows"""
+        # Create CSV with 50 rows to demonstrate limitation
+        rows = ['id,name'] + [f'{i},Name{i}' for i in range(50)]
         csv_data = '\n'.join(rows)
         
         response = client.post('/api/upload',
@@ -322,8 +322,42 @@ class TestAPI:
         data = json.loads(response.data)
         
         assert response.status_code == 200
-        assert data['data']['rows'] == 20
-        assert len(data['data']['preview']) == 10  # Only first 10 in preview
+        assert data['data']['rows'] == 50  # Total rows
+        assert len(data['data']['preview']) == 20  # Preview limited to 20
+
+    def test_upload_preview_with_custom_rows_parameter(self, client):
+        """Test that preview_rows query parameter is respected"""
+        # Create CSV with 100 rows
+        rows = ['id,name'] + [f'{i},Name{i}' for i in range(100)]
+        csv_data = '\n'.join(rows)
+        
+        # Request 25 rows in preview
+        response = client.post('/api/upload?preview_rows=25',
+            data={'file': (io.BytesIO(csv_data.encode()), 'preview_test.csv')},
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        assert data['data']['rows'] == 100
+        assert len(data['data']['preview']) == 25
+
+    def test_upload_preview_parameter_capped_at_max(self, client):
+        """Test that preview_rows parameter has a maximum limit"""
+        # Create CSV with 1000 rows
+        rows = ['id,name'] + [f'{i},Name{i}' for i in range(1000)]
+        csv_data = '\n'.join(rows)
+        
+        # Request 500 rows (should be capped)
+        response = client.post('/api/upload?preview_rows=500',
+            data={'file': (io.BytesIO(csv_data.encode()), 'preview_test.csv')},
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        assert data['data']['rows'] == 1000
+        assert len(data['data']['preview']) <= 100  # Should be capped at max (100)
     
     # ==================== GET UPLOADS TESTS ====================
     
