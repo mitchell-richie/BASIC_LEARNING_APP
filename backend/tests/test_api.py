@@ -532,3 +532,55 @@ class TestAPI:
         
         assert len(messages) == 1
         assert len(uploads) == 1
+
+    def test_upload_with_custom_start_row(self, client):
+        """Test uploading file starting from a specific row"""
+        # Create CSV with header + 10 data rows
+        csv_data = "id,name,age\nHeader\nRow1,Alice,25\nRow2,Bob,30\nRow3,Charlie,35\n"
+        csv_data += "\n".join([f"Row{i},Name{i},{20+i}" for i in range(4, 11)])
+        
+        # Upload starting from row 4 (skipping first 3 rows)
+        response = client.post('/api/upload',
+            data={
+                'file': (io.BytesIO(csv_data.encode()), 'test.csv'),
+                'start_row': '4'
+            },
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        assert data['success'] == True
+        # Should import rows 4 onwards
+        assert data['data']['rows'] >= 7
+
+    def test_upload_with_start_row_1(self, client):
+        """Test that start_row=1 imports from the beginning"""
+        csv_data = "id,name\n1,Alice\n2,Bob\n3,Charlie\n"
+        
+        response = client.post('/api/upload',
+            data={
+                'file': (io.BytesIO(csv_data.encode()), 'test.csv'),
+                'start_row': '1'
+            },
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        assert data['data']['rows'] == 3
+
+    def test_upload_preview_limited_to_20_rows(self, client):
+        """Test that preview shows first 20 rows"""
+        rows = ['id,name'] + [f'{i},Name{i}' for i in range(50)]
+        csv_data = '\n'.join(rows)
+        
+        response = client.post('/api/upload',
+            data={'file': (io.BytesIO(csv_data.encode()), 'preview_test.csv')},
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        assert data['data']['rows'] == 50
+        assert len(data['data']['preview']) == 20

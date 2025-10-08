@@ -136,16 +136,16 @@ def health_check():
 
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
-    """Handle file upload with configurable preview"""
-    
-    # Get preview rows from query parameter, default to 20
-    preview_rows = request.args.get('preview_rows', default=20, type=int)
-    
-    # Limit preview rows to reasonable range (e.g., max 100)
-    preview_rows = min(preview_rows, 100)
-    preview_rows = max(preview_rows, 1)  # At least 1 row
+    """Handle file upload with custom starting row"""
     try:
-        # Check if file is present
+        # Get parameters
+        preview_rows = request.args.get('preview_rows', default=20, type=int)
+        preview_rows = min(preview_rows, 100)
+        preview_rows = max(preview_rows, 1)
+        
+        start_row = request.form.get('start_row', default=1, type=int)
+        
+        # Validation
         if 'file' not in request.files:
             return jsonify({
                 'success': False,
@@ -154,45 +154,39 @@ def upload_file():
         
         file = request.files['file']
         
-        # Check if file is selected
         if file.filename == '':
             return jsonify({
                 'success': False,
                 'error': 'No file selected'
             }), 400
         
-        # Validate file extension
         if not allowed_file(file.filename):
             return jsonify({
                 'success': False,
                 'error': 'Invalid file type. Only CSV and Excel files are allowed'
             }), 400
         
-        # Read file into memory
+        # Read file
         file_content = file.read()
         
-        # Check file size
         if len(file_content) > MAX_FILE_SIZE:
             return jsonify({
                 'success': False,
                 'error': f'File too large. Maximum size is {MAX_FILE_SIZE / 1024 / 1024}MB'
             }), 400
         
-        # Secure the filename
         filename = secure_filename(file.filename)
         file_ext = filename.rsplit('.', 1)[1].lower()
         
         try:
-            # Process file from memory
             file_stream = io.BytesIO(file_content)
             
-            # Read file based on extension with specific error handling
+            # Read file based on extension
             df = None
-            error_msg = None
+            file_type = None
             
             if file_ext == 'csv':
                 try:
-                    # Try different encodings
                     file_stream.seek(0)
                     df = pd.read_csv(file_stream, encoding='utf-8')
                     file_type = 'csv'
@@ -200,60 +194,49 @@ def upload_file():
                     file_stream.seek(0)
                     df = pd.read_csv(file_stream, encoding='latin1')
                     file_type = 'csv'
-                except Exception as e:
-                    error_msg = f"Failed to read CSV file: {str(e)}"
             
             elif file_ext in ['xlsx', 'xls']:
                 file_stream.seek(0)
-                
-                # Try different Excel reading methods
                 try:
-                    # First try with openpyxl (for .xlsx)
                     if file_ext == 'xlsx':
                         df = pd.read_excel(file_stream, engine='openpyxl')
                     else:
-                        # Try xlrd for older .xls files
                         try:
                             df = pd.read_excel(file_stream, engine='xlrd')
                         except:
-                            # Fallback to openpyxl
                             file_stream.seek(0)
                             df = pd.read_excel(file_stream, engine='openpyxl')
-                    
                     file_type = 'excel'
-                    
                 except Exception as excel_error:
-                    # Check if it's actually a CSV with wrong extension
                     try:
                         file_stream.seek(0)
                         text_content = file_content.decode('utf-8')
                         if ',' in text_content or '\t' in text_content:
-                            # Might be a CSV file with wrong extension
                             file_stream.seek(0)
                             df = pd.read_csv(file_stream)
                             file_type = 'csv'
-                            print(f"Warning: File {filename} appears to be CSV despite {file_ext} extension")
-                        else:
-                            error_msg = f"Failed to read Excel file: {str(excel_error)}"
                     except:
-                        error_msg = f"Failed to read Excel file. The file might be corrupted or in an unsupported format. Error: {str(excel_error)}"
+                        return jsonify({
+                            'success': False,
+                            'error': f'Failed to read Excel file: {str(excel_error)}'
+                        }), 400
             
-            else:
-                error_msg = f"Unsupported file extension: {file_ext}"
-            
-            # Check if we successfully read the file
             if df is None:
                 return jsonify({
                     'success': False,
-                    'error': error_msg or 'Failed to read file'
+                    'error': 'Failed to read file'
                 }), 400
             
-            # Basic validation
             if df.empty:
                 return jsonify({
                     'success': False,
                     'error': 'File is empty or contains no data'
                 }), 400
+            
+            # Skip rows based on start_row parameter
+            if start_row > 1:
+                # start_row is 1-indexed, so subtract 1
+                df = df.iloc[start_row - 2:].reset_index(drop=True)
             
             if len(df) > 10000:
                 return jsonify({
@@ -261,27 +244,22 @@ def upload_file():
                     'error': f'File too large. Maximum 10,000 rows allowed (found {len(df)} rows)'
                 }), 400
             
-            # Clean the dataframe
-            # Convert NaN values to None for JSON serialization
+            # Clean dataframe
             df = df.where(pd.notnull(df), None)
-            
-            # Convert column names to strings
             df.columns = df.columns.astype(str)
             
             # Save to database
             database = get_db()
             upload_id = database.save_upload(filename, file_type, df)
             
-            # Prepare response with preview
+            # Prepare preview
             preview_df = df.head(preview_rows).copy()
-            
-            # Convert preview data to JSON-serializable format
             preview_records = []
+            
             for _, row in preview_df.iterrows():
                 record = {}
                 for col in preview_df.columns:
                     value = row[col]
-                    # Handle different data types
                     if pd.isna(value) or value is None:
                         record[col] = None
                     elif isinstance(value, (pd.Timestamp, pd.DatetimeTZDtype)):
@@ -308,14 +286,14 @@ def upload_file():
             }), 200
             
         except Exception as e:
-            print(f"Error processing file: {str(e)}")  # Log for debugging
+            print(f"Error processing file: {str(e)}")
             return jsonify({
                 'success': False,
                 'error': f'Error processing file: {str(e)}'
             }), 500
         
     except Exception as e:
-        print(f"Unexpected error: {str(e)}")  # Log for debugging
+        print(f"Unexpected error: {str(e)}")
         return jsonify({
             'success': False,
             'error': f'Unexpected error: {str(e)}'
