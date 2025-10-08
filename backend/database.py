@@ -1,6 +1,9 @@
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+import json
+import pandas as pd
+import numpy as np
 
 class Database:
     def __init__(self, db_path="data.db"):
@@ -12,13 +15,47 @@ class Database:
         """Create a database connection"""
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row  # Return rows as dictionaries
+        # Enable foreign keys for cascade delete to work
+        conn.execute('PRAGMA foreign_keys = ON')
         return conn
     
-    def init_db(self):
-        """Create the messages table if it doesn't exist"""
+    def create_uploads_table(self):
+        """Create table for storing uploaded file info"""
         conn = self.get_connection()
         cursor = conn.cursor()
         
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS uploads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                row_count INTEGER,
+                column_count INTEGER,
+                columns TEXT,  -- JSON array of column names
+                upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS upload_data (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                upload_id INTEGER NOT NULL,
+                row_data TEXT NOT NULL,  -- JSON string of row data
+                row_index INTEGER,
+                FOREIGN KEY (upload_id) REFERENCES uploads (id) ON DELETE CASCADE
+            )
+        ''')
+        
+        conn.commit()
+        conn.close()
+        print("✓ Upload tables initialized")
+    
+    def init_db(self):
+        """Create all tables"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # Existing messages table
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,7 +66,117 @@ class Database:
         
         conn.commit()
         conn.close()
+        
+        # Create upload tables
+        self.create_uploads_table()
         print("✓ Database initialized")
+    
+    def save_upload(self, filename, file_type, df):
+        """Save uploaded file metadata and data"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        try:
+            # Replace NaN with None for proper JSON serialization
+            df = df.replace({pd.NA: None, float('nan'): None})
+            
+            # Save file metadata
+            columns_json = json.dumps(df.columns.tolist())
+            cursor.execute('''
+                INSERT INTO uploads (filename, file_type, row_count, column_count, columns)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (filename, file_type, len(df), len(df.columns), columns_json))
+            
+            upload_id = cursor.lastrowid
+            
+            # Save each row
+            for index, row in df.iterrows():
+                # Convert row to dict and handle NaN values
+                row_dict = {}
+                for col in df.columns:
+                    value = row[col]
+                    # Convert numpy/pandas types to Python types
+                    if pd.isna(value):
+                        row_dict[col] = None
+                    elif isinstance(value, (pd.Timestamp, pd.DatetimeTZDtype)):
+                        row_dict[col] = str(value)
+                    # Convert numpy types to Python types
+                    elif isinstance(value, (np.integer, np.int64, np.int32, np.int16, np.int8)):
+                        row_dict[col] = int(value)
+                    elif isinstance(value, (np.floating, np.float64, np.float32)):
+                        row_dict[col] = float(value)
+                    elif isinstance(value, (np.bool_)):
+                        row_dict[col] = bool(value)
+                    else:
+                        row_dict[col] = value
+                
+                row_json = json.dumps(row_dict)
+                cursor.execute('''
+                    INSERT INTO upload_data (upload_id, row_data, row_index)
+                    VALUES (?, ?, ?)
+                ''', (upload_id, row_json, index))
+            
+            conn.commit()
+            conn.close()
+            return upload_id
+            
+        except Exception as e:
+            conn.rollback()
+            conn.close()
+            raise e
+    
+    def get_recent_uploads(self, limit=10):
+        """Get recent upload metadata"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # Order by id DESC to ensure newest uploads come first (id is auto-increment)
+        cursor.execute('''
+            SELECT id, filename, file_type, row_count, column_count, upload_date
+            FROM uploads
+            ORDER BY id DESC
+            LIMIT ?
+        ''', (limit,))
+        
+        uploads = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return uploads
+    
+    def get_upload_data(self, upload_id):
+        """Get data from a specific upload"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # Get metadata
+        cursor.execute('''
+            SELECT * FROM uploads WHERE id = ?
+        ''', (upload_id,))
+        
+        upload_row = cursor.fetchone()
+        upload_info = dict(upload_row) if upload_row is not None else None
+        
+        if not upload_info:
+            conn.close()
+            return None
+        
+        # Get data rows
+        cursor.execute('''
+            SELECT row_data FROM upload_data 
+            WHERE upload_id = ? 
+            ORDER BY row_index
+        ''', (upload_id,))
+        
+        rows = []
+        for row in cursor.fetchall():
+            rows.append(json.loads(row['row_data']))
+        
+        conn.close()
+        
+        upload_info['columns'] = json.loads(upload_info['columns'])
+        upload_info['data'] = rows
+        
+        return upload_info
     
     def add_message(self, text):
         """Insert a new message"""

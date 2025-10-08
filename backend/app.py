@@ -1,12 +1,40 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from database import Database
+import pandas as pd
+import os
+import io  # Add this import
+from werkzeug.utils import secure_filename
+import tempfile
+from pathlib import Path
+
+
 
 # Initialize Flask app
 app = Flask(__name__)
 
 # Enable CORS for React frontend (running on different port)
 CORS(app)
+
+# Configure upload settings
+UPLOAD_FOLDER = Path('uploads')
+ALLOWED_EXTENSIONS = {'csv', 'xlsx', 'xls'}
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB limit
+
+# Create upload folder if it doesn't exist
+UPLOAD_FOLDER.mkdir(exist_ok=True)
+
+def allowed_file(filename):
+    """Check if file has allowed extension"""
+    return '.' in filename and \
+           filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def validate_file_size(file):
+    """Check if file size is within limit"""
+    file.seek(0, os.SEEK_END)
+    file_length = file.tell()
+    file.seek(0)  # Reset file pointer
+    return file_length <= MAX_FILE_SIZE
 
 # Initialize database - use test database if configured
 db = None
@@ -105,6 +133,260 @@ def health_check():
         'status': 'healthy',
         'message': 'Backend is running'
     }), 200
+
+@app.route('/api/upload', methods=['POST'])
+def upload_file():
+    """Handle file upload with better error handling"""
+    try:
+        # Check if file is present
+        if 'file' not in request.files:
+            return jsonify({
+                'success': False,
+                'error': 'No file provided'
+            }), 400
+        
+        file = request.files['file']
+        
+        # Check if file is selected
+        if file.filename == '':
+            return jsonify({
+                'success': False,
+                'error': 'No file selected'
+            }), 400
+        
+        # Validate file extension
+        if not allowed_file(file.filename):
+            return jsonify({
+                'success': False,
+                'error': 'Invalid file type. Only CSV and Excel files are allowed'
+            }), 400
+        
+        # Read file into memory
+        file_content = file.read()
+        
+        # Check file size
+        if len(file_content) > MAX_FILE_SIZE:
+            return jsonify({
+                'success': False,
+                'error': f'File too large. Maximum size is {MAX_FILE_SIZE / 1024 / 1024}MB'
+            }), 400
+        
+        # Secure the filename
+        filename = secure_filename(file.filename)
+        file_ext = filename.rsplit('.', 1)[1].lower()
+        
+        try:
+            # Process file from memory
+            file_stream = io.BytesIO(file_content)
+            
+            # Read file based on extension with specific error handling
+            df = None
+            error_msg = None
+            
+            if file_ext == 'csv':
+                try:
+                    # Try different encodings
+                    file_stream.seek(0)
+                    df = pd.read_csv(file_stream, encoding='utf-8')
+                    file_type = 'csv'
+                except UnicodeDecodeError:
+                    file_stream.seek(0)
+                    df = pd.read_csv(file_stream, encoding='latin1')
+                    file_type = 'csv'
+                except Exception as e:
+                    error_msg = f"Failed to read CSV file: {str(e)}"
+            
+            elif file_ext in ['xlsx', 'xls']:
+                file_stream.seek(0)
+                
+                # Try different Excel reading methods
+                try:
+                    # First try with openpyxl (for .xlsx)
+                    if file_ext == 'xlsx':
+                        df = pd.read_excel(file_stream, engine='openpyxl')
+                    else:
+                        # Try xlrd for older .xls files
+                        try:
+                            df = pd.read_excel(file_stream, engine='xlrd')
+                        except:
+                            # Fallback to openpyxl
+                            file_stream.seek(0)
+                            df = pd.read_excel(file_stream, engine='openpyxl')
+                    
+                    file_type = 'excel'
+                    
+                except Exception as excel_error:
+                    # Check if it's actually a CSV with wrong extension
+                    try:
+                        file_stream.seek(0)
+                        text_content = file_content.decode('utf-8')
+                        if ',' in text_content or '\t' in text_content:
+                            # Might be a CSV file with wrong extension
+                            file_stream.seek(0)
+                            df = pd.read_csv(file_stream)
+                            file_type = 'csv'
+                            print(f"Warning: File {filename} appears to be CSV despite {file_ext} extension")
+                        else:
+                            error_msg = f"Failed to read Excel file: {str(excel_error)}"
+                    except:
+                        error_msg = f"Failed to read Excel file. The file might be corrupted or in an unsupported format. Error: {str(excel_error)}"
+            
+            else:
+                error_msg = f"Unsupported file extension: {file_ext}"
+            
+            # Check if we successfully read the file
+            if df is None:
+                return jsonify({
+                    'success': False,
+                    'error': error_msg or 'Failed to read file'
+                }), 400
+            
+            # Basic validation
+            if df.empty:
+                return jsonify({
+                    'success': False,
+                    'error': 'File is empty or contains no data'
+                }), 400
+            
+            if len(df) > 10000:
+                return jsonify({
+                    'success': False,
+                    'error': f'File too large. Maximum 10,000 rows allowed (found {len(df)} rows)'
+                }), 400
+            
+            # Clean the dataframe
+            # Convert NaN values to None for JSON serialization
+            df = df.where(pd.notnull(df), None)
+            
+            # Convert column names to strings
+            df.columns = df.columns.astype(str)
+            
+            # Save to database
+            database = get_db()
+            upload_id = database.save_upload(filename, file_type, df)
+            
+            # Prepare response with preview
+            preview_df = df.head(10).copy()
+            
+            # Convert preview data to JSON-serializable format
+            preview_records = []
+            for _, row in preview_df.iterrows():
+                record = {}
+                for col in preview_df.columns:
+                    value = row[col]
+                    # Handle different data types
+                    if pd.isna(value) or value is None:
+                        record[col] = None
+                    elif isinstance(value, (pd.Timestamp, pd.DatetimeTZDtype)):
+                        record[col] = str(value)
+                    elif isinstance(value, (int, float, str, bool)):
+                        record[col] = value
+                    else:
+                        record[col] = str(value)
+                preview_records.append(record)
+            
+            preview_data = {
+                'id': upload_id,
+                'filename': filename,
+                'file_type': file_type,
+                'rows': len(df),
+                'columns': df.columns.tolist(),
+                'preview': preview_records
+            }
+            
+            return jsonify({
+                'success': True,
+                'message': f'File uploaded successfully: {len(df)} rows, {len(df.columns)} columns',
+                'data': preview_data
+            }), 200
+            
+        except Exception as e:
+            print(f"Error processing file: {str(e)}")  # Log for debugging
+            return jsonify({
+                'success': False,
+                'error': f'Error processing file: {str(e)}'
+            }), 500
+        
+    except Exception as e:
+        print(f"Unexpected error: {str(e)}")  # Log for debugging
+        return jsonify({
+            'success': False,
+            'error': f'Unexpected error: {str(e)}'
+        }), 500
+
+@app.route('/api/uploads', methods=['GET'])
+def get_uploads():
+    """Get list of recent uploads"""
+    try:
+        database = get_db()
+        uploads = database.get_recent_uploads()
+        
+        return jsonify({
+            'success': True,
+            'uploads': uploads
+        }), 200
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+@app.route('/api/uploads/<int:upload_id>', methods=['GET'])
+def get_upload_details(upload_id):
+    """Get specific upload data"""
+    try:
+        database = get_db()
+        upload_data = database.get_upload_data(upload_id)
+        
+        if not upload_data:
+            return jsonify({
+                'success': False,
+                'error': 'Upload not found'
+            }), 404
+        
+        return jsonify({
+            'success': True,
+            'data': upload_data
+        }), 200
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+@app.route('/api/uploads/<int:upload_id>', methods=['DELETE'])
+def delete_upload(upload_id):
+    """Delete an upload"""
+    try:
+        database = get_db()
+        conn = database.get_connection()
+        cursor = conn.cursor()
+        
+        # Delete upload (cascade will delete data)
+        cursor.execute('DELETE FROM uploads WHERE id = ?', (upload_id,))
+        deleted = cursor.rowcount
+        
+        conn.commit()
+        conn.close()
+        
+        if deleted:
+            return jsonify({
+                'success': True,
+                'message': 'Upload deleted successfully'
+            }), 200
+        else:
+            return jsonify({
+                'success': False,
+                'error': 'Upload not found'
+            }), 404
+            
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
 
 # --- RUN SERVER ---
 

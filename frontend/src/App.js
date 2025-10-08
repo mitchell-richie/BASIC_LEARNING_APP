@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import FileUpload from './FileUpload';
 import './App.css';
 
 const API_URL = 'http://localhost:5000/api';
@@ -9,6 +10,7 @@ function App() {
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState('messages'); // 'messages' or 'upload'
 
   // Fetch messages when component loads
   useEffect(() => {
@@ -70,60 +72,74 @@ function App() {
     }
   };
 
+  const handleUploadSuccess = (uploadData) => {
+    console.log('File uploaded:', uploadData);
+  };
+
   return (
     <div className="App">
       <div className="container">
         <h1>📝 Simple Message App</h1>
         
-        {/* Input Form */}
-        <form onSubmit={handleSubmit} className="input-form">
-          <input
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder="Enter your message..."
-            disabled={loading}
-            className="text-input"
-          />
-          <button 
-            type="submit" 
-            disabled={loading}
-            className="submit-button"
+        {/* Tab Navigation */}
+        <div className="tab-navigation">
+          <button
+            className={`tab-button ${activeTab === 'messages' ? 'active' : ''}`}
+            onClick={() => setActiveTab('messages')}
           >
-            {loading ? 'Adding...' : 'Add Message'}
+            💬 Messages ({messages.length})
           </button>
-        </form>
-
-        {/* Error Display */}
-        {error && <div className="error">{error}</div>}
-
-        {/* Messages List */}
-        <div className="messages-container">
-          <h2>Messages ({messages.length})</h2>
-          
-          {loading && messages.length === 0 ? (
-            <p>Loading...</p>
-          ) : messages.length === 0 ? (
-            <p className="empty-state">No messages yet. Add one above!</p>
-          ) : (
-            <ul className="messages-list">
-              {messages.map((message) => (
-                <li key={message.id} className="message-item">
-                  <div className="message-content">
-                    <p>{message.text}</p>
-                    <small>{new Date(message.created_at).toLocaleString()}</small>
-                  </div>
-                  <button 
-                    onClick={() => handleDelete(message.id)}
-                    className="delete-button"
-                  >
-                    🗑️
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <button
+            className={`tab-button ${activeTab === 'upload' ? 'active' : ''}`}
+            onClick={() => setActiveTab('upload')}
+          >
+            📤 Upload File
+          </button>
         </div>
+
+        {/* Tab Content */}
+        {activeTab === 'messages' ? (
+          <>
+            {/* Message Form */}
+            <form onSubmit={handleSubmit} className="input-form">
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder="Enter your message"
+                disabled={loading}
+              />
+              <button type="submit" disabled={loading}>
+                {loading ? 'Adding...' : 'Add Message'}
+              </button>
+            </form>
+            
+            {/* Error Message */}
+            {error && <div className="error">{error}</div>}
+            
+            {/* Messages List */}
+            <div className="messages-container">
+              {messages.length === 0 ? (
+                <p>No messages yet</p>
+              ) : (
+                messages.map((msg) => (
+                  <div key={msg.id} className="message-item">
+                    <div className="message-content">{msg.text}</div>
+                    <button
+                      className="delete-btn"
+                      onClick={() => handleDelete(msg.id)}
+                      disabled={loading}
+                    >
+                      🗑️
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        ) : (
+          <FileUpload onUploadSuccess={handleUploadSuccess} />
+        )}
       </div>
     </div>
   );
