@@ -265,7 +265,7 @@ function FileUpload({ onUploadSuccess, previewRows = 20 }) {
                   <label htmlFor="start-row-input">
                     Start import from row:
                     <span className="row-number-hint">
-                      (Row 1 is the header, data starts at row 2)
+                      (The selected row will become your column headers)
                     </span>
                   </label>
                   <div className="row-input-group">

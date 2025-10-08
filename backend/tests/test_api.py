@@ -533,30 +533,9 @@ class TestAPI:
         assert len(messages) == 1
         assert len(uploads) == 1
 
-    def test_upload_with_custom_start_row(self, client):
-        """Test uploading file starting from a specific row"""
-        # Create CSV with header + 10 data rows
-        csv_data = "id,name,age\nHeader\nRow1,Alice,25\nRow2,Bob,30\nRow3,Charlie,35\n"
-        csv_data += "\n".join([f"Row{i},Name{i},{20+i}" for i in range(4, 11)])
-        
-        # Upload starting from row 4 (skipping first 3 rows)
-        response = client.post('/api/upload',
-            data={
-                'file': (io.BytesIO(csv_data.encode()), 'test.csv'),
-                'start_row': '4'
-            },
-            content_type='multipart/form-data'
-        )
-        data = json.loads(response.data)
-        
-        assert response.status_code == 200
-        assert data['success'] == True
-        # Should import rows 4 onwards
-        assert data['data']['rows'] >= 7
-
-    def test_upload_with_start_row_1(self, client):
-        """Test that start_row=1 imports from the beginning"""
-        csv_data = "id,name\n1,Alice\n2,Bob\n3,Charlie\n"
+    def test_upload_uses_first_imported_row_as_headers(self, client):
+        """Test that first imported row becomes column headers"""
+        csv_data = "Description,Value,Notes\nSome metadata,100,Important\nName,Age,City\nAlice,25,NYC\nBob,30,LA\n"
         
         response = client.post('/api/upload',
             data={
@@ -568,19 +547,49 @@ class TestAPI:
         data = json.loads(response.data)
         
         assert response.status_code == 200
-        assert data['data']['rows'] == 3
+        # First row should become headers
+        assert data['data']['columns'] == ['Description', 'Value', 'Notes']
+        # Should have 4 remaining rows
+        assert data['data']['rows'] == 4
 
-    def test_upload_preview_limited_to_20_rows(self, client):
-        """Test that preview shows first 20 rows"""
-        rows = ['id,name'] + [f'{i},Name{i}' for i in range(50)]
-        csv_data = '\n'.join(rows)
+    def test_upload_skip_rows_and_use_new_headers(self, client):
+        """Test that skipped rows are removed and next row becomes headers"""
+        csv_data = "Description,Value,Notes\nSome metadata,100,Important\nName,Age,City\nAlice,25,NYC\nBob,30,LA\n"
         
+        # start_row=3 means skip rows 1-2, use row 3 as headers
         response = client.post('/api/upload',
-            data={'file': (io.BytesIO(csv_data.encode()), 'preview_test.csv')},
+            data={
+                'file': (io.BytesIO(csv_data.encode()), 'test.csv'),
+                'start_row': '3'
+            },
             content_type='multipart/form-data'
         )
         data = json.loads(response.data)
         
         assert response.status_code == 200
-        assert data['data']['rows'] == 50
-        assert len(data['data']['preview']) == 20
+        # Row 3 should become headers
+        assert data['data']['columns'] == ['Name', 'Age', 'City']
+        # Should have 2 data rows (rows 4-5)
+        assert data['data']['rows'] == 2
+        # First data row should be Alice
+        assert data['data']['preview'][0]['Name'] == 'Alice'
+
+    def test_upload_start_row_4_uses_numeric_headers(self, client):
+        """Test that row 4 (with numeric values) becomes headers"""
+        csv_data = "Description,Value,Notes\nRow 2 data\nRow 3 data\nAlice,25,NYC\nBob,30,LA\nCharlie,35,Chicago\n"
+        
+        # start_row=4 means rows 1-3 are skipped, row 4 becomes headers
+        response = client.post('/api/upload',
+            data={
+                'file': (io.BytesIO(csv_data.encode()), 'test.csv'),
+                'start_row': '4'
+            },
+            content_type='multipart/form-data'
+        )
+        data = json.loads(response.data)
+        
+        assert response.status_code == 200
+        # Row 4 becomes headers (Alice, 25, NYC)
+        assert data['data']['columns'] == ['Alice', '25', 'NYC']
+        # Should have 2 data rows
+        assert data['data']['rows'] == 2

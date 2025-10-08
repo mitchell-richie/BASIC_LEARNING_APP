@@ -138,12 +138,12 @@ def health_check():
 def upload_file():
     """Handle file upload with custom starting row"""
     try:
-        # Get parameters
         preview_rows = request.args.get('preview_rows', default=20, type=int)
         preview_rows = min(preview_rows, 100)
         preview_rows = max(preview_rows, 1)
         
         start_row = request.form.get('start_row', default=1, type=int)
+        start_row = max(start_row, 1)  # Ensure at least 1
         
         # Validation
         if 'file' not in request.files:
@@ -166,7 +166,6 @@ def upload_file():
                 'error': 'Invalid file type. Only CSV and Excel files are allowed'
             }), 400
         
-        # Read file
         file_content = file.read()
         
         if len(file_content) > MAX_FILE_SIZE:
@@ -181,31 +180,62 @@ def upload_file():
         try:
             file_stream = io.BytesIO(file_content)
             
-            # Read file based on extension
             df = None
             file_type = None
             
             if file_ext == 'csv':
                 try:
                     file_stream.seek(0)
-                    df = pd.read_csv(file_stream, encoding='utf-8')
+                    # Read CSV without headers first
+                    # start_row is 1-indexed, so subtract 1 to get 0-indexed skiprows
+                    skip_rows = start_row - 1
+                    
+                    df = pd.read_csv(
+                        file_stream, 
+                        encoding='utf-8',
+                        header=0,  # Use first row after skip as headers
+                        skiprows=skip_rows if skip_rows > 0 else None
+                    )
                     file_type = 'csv'
                 except UnicodeDecodeError:
                     file_stream.seek(0)
-                    df = pd.read_csv(file_stream, encoding='latin1')
+                    skip_rows = start_row - 1
+                    df = pd.read_csv(
+                        file_stream, 
+                        encoding='latin1',
+                        header=0,
+                        skiprows=skip_rows if skip_rows > 0 else None
+                    )
                     file_type = 'csv'
             
             elif file_ext in ['xlsx', 'xls']:
                 file_stream.seek(0)
                 try:
+                    skip_rows = start_row - 1
+                    
                     if file_ext == 'xlsx':
-                        df = pd.read_excel(file_stream, engine='openpyxl')
+                        df = pd.read_excel(
+                            file_stream, 
+                            engine='openpyxl',
+                            header=0,
+                            skiprows=skip_rows if skip_rows > 0 else None
+                        )
                     else:
                         try:
-                            df = pd.read_excel(file_stream, engine='xlrd')
+                            df = pd.read_excel(
+                                file_stream, 
+                                engine='xlrd',
+                                header=0,
+                                skiprows=skip_rows if skip_rows > 0 else None
+                            )
                         except:
                             file_stream.seek(0)
-                            df = pd.read_excel(file_stream, engine='openpyxl')
+                            df = pd.read_excel(
+                                file_stream, 
+                                engine='openpyxl',
+                                header=0,
+                                skiprows=skip_rows if skip_rows > 0 else None
+                            )
                     file_type = 'excel'
                 except Exception as excel_error:
                     try:
@@ -213,7 +243,12 @@ def upload_file():
                         text_content = file_content.decode('utf-8')
                         if ',' in text_content or '\t' in text_content:
                             file_stream.seek(0)
-                            df = pd.read_csv(file_stream)
+                            skip_rows = start_row - 1
+                            df = pd.read_csv(
+                                file_stream, 
+                                header=0,
+                                skiprows=skip_rows if skip_rows > 0 else None
+                            )
                             file_type = 'csv'
                     except:
                         return jsonify({
@@ -232,11 +267,6 @@ def upload_file():
                     'success': False,
                     'error': 'File is empty or contains no data'
                 }), 400
-            
-            # Skip rows based on start_row parameter
-            if start_row > 1:
-                # start_row is 1-indexed, so subtract 1
-                df = df.iloc[start_row - 2:].reset_index(drop=True)
             
             if len(df) > 10000:
                 return jsonify({
