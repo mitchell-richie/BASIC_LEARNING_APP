@@ -602,7 +602,7 @@ class TestDatabase:
             source_party_id=source_party,
             recipient_party_id=recipient_party,
             description="Transfer to investment account",
-            cleaned_transcription="Investment transfer Q1",
+            cleaned_description="Investment transfer Q1",
             receipt_id=receipt
         )
         
@@ -614,7 +614,7 @@ class TestDatabase:
         assert transaction['source_party_id'] == source_party
         assert transaction['recipient_party_id'] == recipient_party
         assert transaction['description'] == "Transfer to investment account"
-        assert transaction['cleaned_transcription'] == "Investment transfer Q1"
+        assert transaction['cleaned_description'] == "Investment transfer Q1"
         assert transaction['receipt_id'] == receipt
     
     def test_get_transactions_empty(self, db):
@@ -776,7 +776,7 @@ class TestDatabase:
         assert transaction['source_party_id'] is None
         assert transaction['recipient_party_id'] is None
         assert transaction['description'] is None
-        assert transaction['cleaned_transcription'] is None
+        assert transaction['cleaned_description'] is None
         assert transaction['receipt_id'] is None
         assert transaction['source_party_name'] is None
         assert transaction['recipient_party_name'] is None
@@ -913,7 +913,7 @@ class TestDatabase:
             source_party_id=employer,
             recipient_party_id=self_party,
             description="Monthly salary",
-            cleaned_transcription="Salary Jan 2024",
+            cleaned_description="Salary Jan 2024",
             receipt_id=pay_stub
         )
         
@@ -981,3 +981,325 @@ class TestDatabase:
         # Verify total amount
         total = sum(t['amount'] for t in party_transactions)
         assert total == 1500.0  # 100 + 200 + 300 + 400 + 500
+
+class TestDatabaseGetAllParties:
+    """Test the get_all_parties method"""
+    
+    @pytest.fixture
+    def db(self):
+        """Create a temporary database for testing"""
+        temp_fd, temp_path = tempfile.mkstemp(suffix='.db')
+        os.close(temp_fd)
+        
+        db = Database(temp_path)
+        
+        yield db
+        
+        # Cleanup
+        try:
+            import gc
+            gc.collect()
+            os.unlink(temp_path)
+        except PermissionError:
+            import time
+            time.sleep(0.1)
+            try:
+                os.unlink(temp_path)
+            except:
+                pass
+    
+    def setup_test_data(self, db):
+        """Setup test data for parties and transactions"""
+        # Create accounts (required for transactions)
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        
+        # Create parties
+        starbucks_id = db.add_party("Starbucks")
+        amazon_id = db.add_party("Amazon")
+        netflix_id = db.add_party("Netflix")
+        no_transactions_id = db.add_party("No Transactions Party")
+        
+        # Create transactions with cleaned_description and description_relates_to_source
+        # Transaction where description relates to source party
+        db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=15.50,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=starbucks_id,
+            cleaned_description="STRBUCKS COFFEE",
+            description_relates_to_source=True
+        )
+        
+        # Transaction where description relates to recipient party
+        db.add_transaction(
+            transaction_date="2024-01-02", 
+            amount=25.99,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            recipient_party_id=amazon_id,
+            cleaned_description="AMZN PURCHASE",
+            description_relates_to_source=False
+        )
+        
+        # Transaction with NULL description_relates_to_source
+        db.add_transaction(
+            transaction_date="2024-01-03",
+            amount=12.99,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            recipient_party_id=netflix_id,
+            cleaned_description="NETFLIX STREAMING",
+            description_relates_to_source=False
+        )
+        
+        # Transaction with same party having multiple transcriptions
+        db.add_transaction(
+            transaction_date="2024-01-04",
+            amount=18.75,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=starbucks_id,
+            cleaned_description="STARBUCKS STORE",
+            description_relates_to_source=True
+        )
+        
+        return {
+            'starbucks': starbucks_id,
+            'amazon': amazon_id,
+            'netflix': netflix_id,
+            'no_transactions': no_transactions_id,
+            'accounts': [acc1, acc2]
+        }
+    
+    # ==================== BASIC FUNCTIONALITY TESTS ====================
+    
+    def test_get_all_parties_empty_database(self, db):
+        """Test get_all_parties with empty database"""
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        assert alias_mapping == {}
+        assert canonical_parties == []
+     
+    def test_get_all_parties_with_source_party_transactions(self, db):
+        """Test parties that appear as source parties"""
+        test_data = self.setup_test_data(db)
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should include Starbucks (appears as source party)
+        assert "STARBUCKS" in canonical_parties
+        assert "STARBUCKS" in alias_mapping
+        assert alias_mapping["STARBUCKS"] == "STARBUCKS"
+        
+        # Should include Starbucks aliases
+        assert "STRBUCKS COFFEE" in alias_mapping
+        assert "STARBUCKS STORE" in alias_mapping
+        assert alias_mapping["STRBUCKS COFFEE"] == "STARBUCKS"
+        assert alias_mapping["STARBUCKS STORE"] == "STARBUCKS"
+    
+    def test_get_all_parties_with_recipient_party_transactions(self, db):
+        """Test parties that appear as recipient parties"""
+        test_data = self.setup_test_data(db)
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should include Amazon (appears as recipient party with description_relates_to_source=False)
+        assert "AMAZON" in canonical_parties
+        assert "AMAZON" in alias_mapping
+        assert alias_mapping["AMAZON"] == "AMAZON"
+        assert "AMZN PURCHASE" in alias_mapping
+        assert alias_mapping["AMZN PURCHASE"] == "AMAZON"
+    
+    # ==================== EDGE CASES ====================
+    
+    def test_get_all_parties_duplicate_transcriptions(self, db):
+        """Test handling of duplicate cleaned_descriptions"""
+        test_data = self.setup_test_data(db)
+        
+        # Add another transaction with same transcription
+        db.add_transaction(
+            transaction_date="2024-01-05",
+            amount=16.00,
+            source_account_id=test_data['accounts'][0],
+            destination_account_id=test_data['accounts'][1],
+            source_party_id=test_data['starbucks'],
+            cleaned_description="STRBUCKS COFFEE",  # Duplicate
+            description_relates_to_source=True
+        )
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should only appear once in mapping
+        assert alias_mapping.get("STRBUCKS COFFEE") == "STARBUCKS"
+        assert list(alias_mapping.keys()).count("STRBUCKS COFFEE") == 1
+    
+    def test_get_all_parties_same_transcription_as_canonical(self, db):
+        """Test when cleaned_description equals canonical name"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        starbucks_id = db.add_party("STARBUCKS")
+        
+        # Transaction where transcription exactly matches party name
+        db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=15.50,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=starbucks_id,
+            cleaned_description="STARBUCKS",  # Same as party name
+            description_relates_to_source=True
+        )
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should not create duplicate alias
+        assert canonical_parties.count("STARBUCKS") == 1
+        assert alias_mapping["STARBUCKS"] == "STARBUCKS"
+    
+    def test_get_all_parties_empty_cleaned_description(self, db):
+        """Test handling of empty/null cleaned_description"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        starbucks_id = db.add_party("Starbucks")
+        
+        # Transaction with NULL cleaned_description
+        db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=15.50,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=starbucks_id,
+            cleaned_description=None,
+            description_relates_to_source=True
+        )
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should include party but not add null transcription as alias
+        assert "STARBUCKS" in canonical_parties
+        assert alias_mapping["STARBUCKS"] == "STARBUCKS"
+        assert None not in alias_mapping
+        assert "" not in alias_mapping
+    
+    def test_get_all_parties_case_handling(self, db):
+        """Test case conversion to uppercase"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        starbucks_id = db.add_party("starbucks")  # lowercase
+        
+        db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=15.50,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=starbucks_id,
+            cleaned_description="Starbucks Coffee",  # mixed case
+            description_relates_to_source=True
+        )
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should be converted to uppercase
+        assert "STARBUCKS" in canonical_parties
+        assert "STARBUCKS COFFEE" in alias_mapping
+        assert alias_mapping["STARBUCKS COFFEE"] == "STARBUCKS"
+    
+    def test_get_all_parties_mixed_source_and_recipient(self, db):
+        """Test party appearing as both source and recipient"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        bank_id = db.add_party("My Bank")
+        
+        # Transaction where bank is source
+        db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=100.00,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=bank_id,
+            cleaned_description="BANK TRANSFER OUT",
+            description_relates_to_source=True
+        )
+        
+        # Transaction where bank is recipient
+        db.add_transaction(
+            transaction_date="2024-01-02",
+            amount=50.00,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            recipient_party_id=bank_id,
+            cleaned_description="BANK DEPOSIT",
+            description_relates_to_source=False
+        )
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should appear only once in canonical but have both aliases
+        assert canonical_parties.count("MY BANK") == 1
+        assert alias_mapping["MY BANK"] == "MY BANK"
+        assert alias_mapping["BANK TRANSFER OUT"] == "MY BANK"
+        assert alias_mapping["BANK DEPOSIT"] == "MY BANK"
+    
+    # ==================== ERROR HANDLING TESTS ====================
+    
+    def test_get_all_parties_database_error(self, db):
+        """Test handling of database errors"""
+        # Close the database connection to simulate error
+        if hasattr(db, 'db_path'):
+            # Delete the database file to cause an error
+            try:
+                os.unlink(db.db_path)
+            except:
+                pass
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should return empty results on error
+        assert alias_mapping == {}
+        assert canonical_parties == []
+    
+    # ==================== RETURN VALUE VALIDATION ====================
+    
+    def test_get_all_parties_return_types(self, db):
+        """Test that return types are correct"""
+        test_data = self.setup_test_data(db)
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Verify return types
+        assert isinstance(alias_mapping, dict)
+        assert isinstance(canonical_parties, list)
+        
+        # Verify dictionary contents
+        for key, value in alias_mapping.items():
+            assert isinstance(key, str)
+            assert isinstance(value, str)
+        
+        # Verify list contents
+        for party in canonical_parties:
+            assert isinstance(party, str)
+    
+    def test_get_all_parties_canonical_uniqueness(self, db):
+        """Test that canonical parties list has no duplicates"""
+        test_data = self.setup_test_data(db)
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Should have no duplicates
+        assert len(canonical_parties) == len(set(canonical_parties))
+    
+    def test_get_all_parties_all_canonical_in_mapping(self, db):
+        """Test that all canonical parties appear in the alias mapping"""
+        test_data = self.setup_test_data(db)
+        
+        alias_mapping, canonical_parties = db.get_all_parties()
+        
+        # Every canonical party should map to itself
+        for canonical in canonical_parties:
+            assert canonical in alias_mapping
+            assert alias_mapping[canonical] == canonical
+
+if __name__ == "__main__":
+    pytest.main()

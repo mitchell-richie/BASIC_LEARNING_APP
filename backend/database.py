@@ -83,7 +83,7 @@ class Database:
                 uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-        
+     
         # Transactions table
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS transactions (
@@ -95,7 +95,8 @@ class Database:
                 source_party_id INTEGER,
                 recipient_party_id INTEGER,
                 description TEXT,
-                cleaned_transcription TEXT,
+                cleaned_description TEXT,
+                description_relates_to_source BOOLEAN NOT NULL,
                 receipt_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (source_account_id) REFERENCES accounts (id) ON DELETE RESTRICT,
@@ -339,7 +340,8 @@ class Database:
     def add_transaction(self, transaction_date, amount, source_account_id, 
                        destination_account_id, source_party_id=None, 
                        recipient_party_id=None, description=None, 
-                       cleaned_transcription=None, receipt_id=None):
+                       cleaned_description=None, receipt_id=None,
+                       description_relates_to_source=False):
         """Add a new financial transaction"""
         conn = self.get_connection()
         cursor = conn.cursor()
@@ -348,10 +350,11 @@ class Database:
             cursor.execute('''
                 INSERT INTO transactions 
                 (transaction_date, amount, source_account_id, destination_account_id,
-                 source_party_id, recipient_party_id, description, cleaned_transcription, receipt_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 source_party_id, recipient_party_id, description, cleaned_description, receipt_id,
+                 description_relates_to_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (transaction_date, amount, source_account_id, destination_account_id,
-                  source_party_id, recipient_party_id, description, cleaned_transcription, receipt_id))
+                  source_party_id, recipient_party_id, description, cleaned_description, receipt_id, description_relates_to_source))
             
             conn.commit()
             transaction_id = cursor.lastrowid
@@ -362,7 +365,7 @@ class Database:
             conn.rollback()
             conn.close()
             raise e
-    
+
     def get_transactions(self, limit=None):
         """Retrieve all transactions"""
         conn = self.get_connection()
@@ -442,6 +445,64 @@ class Database:
         conn.close()
         
         return parties
+    
+    def get_all_parties(self):
+        """
+        Load known party names from the database.
+        
+        Combines canonical names from parties table with distinct 
+        cleaned_descriptions from transactions table as aliases.
+        
+        Returns:
+            Tuple of (alias mapping dict, canonical parties list)
+        """
+        try:
+            alias_mapping = {}
+            canonical_parties = []
+            
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            
+            # Single query to get all parties and their relevant transcriptions
+            cursor.execute("""
+                SELECT DISTINCT 
+                    p.name as canonical_name,
+                    t.cleaned_description
+                FROM parties p
+                LEFT JOIN transactions t ON 
+                    (p.id = t.source_party_id AND t.description_relates_to_source = 1) OR
+                    (p.id = t.recipient_party_id AND (t.description_relates_to_source = 0 OR t.description_relates_to_source IS NULL))
+                WHERE p.name IS NOT NULL
+                ORDER BY p.name
+            """)
+            
+            party_data = cursor.fetchall()
+            
+            # Process the results
+            seen_parties = set()
+            
+            for row in party_data:
+                canonical_name = row['canonical_name'].upper()
+                cleaned_description = row['cleaned_description']
+                
+                # Add canonical party name if not already added
+                if canonical_name not in seen_parties:
+                    canonical_parties.append(canonical_name)
+                    alias_mapping[canonical_name] = canonical_name
+                    seen_parties.add(canonical_name)
+                
+                # Add cleaned transcription as an alias if it exists and is different from canonical
+                if cleaned_description:
+                    alias_upper = cleaned_description.upper()
+                    if alias_upper != canonical_name and alias_upper not in alias_mapping:
+                        alias_mapping[alias_upper] = canonical_name
+            
+            conn.close()
+            
+            return alias_mapping, canonical_parties
+        
+        except Exception as e:
+            return {}, []     
     
     def get_receipts(self):
         """Retrieve all receipts"""
