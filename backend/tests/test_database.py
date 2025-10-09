@@ -6,6 +6,7 @@ import sys
 import json
 import pandas as pd
 import numpy as np
+from datetime import datetime, timedelta
 
 # Add parent directory to path
 sys.path.append(str(Path(__file__).parent.parent))
@@ -87,6 +88,26 @@ class TestDatabase:
         assert uploads_table['name'] == 'uploads'
         assert upload_data_table is not None
         assert upload_data_table['name'] == 'upload_data'
+    
+    def test_init_creates_financial_tables(self, db):
+        """Test that initialization creates the financial tables"""
+        conn = db.get_connection()
+        cursor = conn.cursor()
+        
+        # Check all financial tables exist
+        tables_to_check = ['parties', 'accounts', 'receipts', 'transactions']
+        
+        for table_name in tables_to_check:
+            cursor.execute("""
+                SELECT name FROM sqlite_master 
+                WHERE type='table' AND name=?
+            """, (table_name,))
+            
+            result = cursor.fetchone()
+            assert result is not None, f"Table {table_name} was not created"
+            assert result['name'] == table_name
+        
+        conn.close()
     
     def test_add_message(self, db):
         """Test adding a message"""
@@ -366,7 +387,7 @@ class TestDatabase:
         assert len(upload_data['data']) == 100
         assert upload_data['data'][0]['id'] == 0
         assert upload_data['data'][99]['id'] == 99
-    
+   
     def test_uploads_cascade_delete(self, db):
         """Test that deleting upload cascades to upload_data"""
         # Create test data - use explicit Python types
@@ -386,8 +407,577 @@ class TestDatabase:
         conn.commit()
         
         # Verify cascade delete worked - upload_data rows should be deleted too
-        cursor.execute('SELECT COUNT(*) as count FROM upload_data WHERE upload_id = ?', (upload_id,))
+        cursor.execute('SELECT COUNT(*) as count FROM upload_data WHERE upload_id = ?', (upload_id,))  # Fixed typo
         count_after = cursor.fetchone()['count']
         conn.close()
         
         assert count_after == 0
+   
+    # ==================== PARTY TESTS ====================
+    
+    def test_add_party(self, db):
+        """Test adding a party"""
+        party_id = db.add_party("John Smith")
+        
+        assert party_id is not None
+        assert party_id > 0
+        
+        # Verify it was saved
+        parties = db.get_parties()
+        assert len(parties) == 1
+        assert parties[0]['name'] == "John Smith"
+        assert parties[0]['id'] == party_id
+    
+    def test_add_multiple_parties(self, db):
+        """Test adding multiple parties"""
+        id1 = db.add_party("Alice")
+        id2 = db.add_party("Bob")
+        id3 = db.add_party("Charlie")
+        
+        parties = db.get_parties()
+        
+        assert len(parties) == 3
+        # Should be ordered alphabetically by name
+        names = [p['name'] for p in parties]
+        assert names == ["Alice", "Bob", "Charlie"]
+    
+    def test_get_parties_empty(self, db):
+        """Test getting parties when none exist"""
+        parties = db.get_parties()
+        
+        assert parties == []
+        assert isinstance(parties, list)
+    
+    # ==================== ACCOUNT TESTS ====================
+    
+    def test_add_account(self, db):
+        """Test adding an account"""
+        account_id = db.add_account("Checking Account", "checking")
+        
+        assert account_id is not None
+        assert account_id > 0
+        
+        # Verify it was saved
+        accounts = db.get_accounts()
+        assert len(accounts) == 1
+        assert accounts[0]['name'] == "Checking Account"
+        assert accounts[0]['account_type'] == "checking"
+        assert accounts[0]['id'] == account_id
+    
+    def test_add_account_without_type(self, db):
+        """Test adding an account without a type"""
+        account_id = db.add_account("Generic Account")
+        
+        assert account_id is not None
+        
+        accounts = db.get_accounts()
+        assert len(accounts) == 1
+        assert accounts[0]['name'] == "Generic Account"
+        assert accounts[0]['account_type'] is None
+    
+    def test_add_multiple_accounts(self, db):
+        """Test adding multiple accounts"""
+        id1 = db.add_account("Checking", "checking")
+        id2 = db.add_account("Savings", "savings")
+        id3 = db.add_account("Credit Card", "credit")
+        
+        accounts = db.get_accounts()
+        
+        assert len(accounts) == 3
+        # Should be ordered alphabetically by name
+        names = [a['name'] for a in accounts]
+        assert names == ["Checking", "Credit Card", "Savings"]
+    
+    def test_get_accounts_empty(self, db):
+        """Test getting accounts when none exist"""
+        accounts = db.get_accounts()
+        
+        assert accounts == []
+        assert isinstance(accounts, list)
+    
+    # ==================== RECEIPT TESTS ====================
+    
+    def test_add_receipt(self, db):
+        """Test adding a receipt"""
+        receipt_id = db.add_receipt("invoice_001.pdf", "/uploads/receipts/invoice_001.pdf")
+        
+        assert receipt_id is not None
+        assert receipt_id > 0
+        
+        # Verify it was saved
+        receipts = db.get_receipts()
+        assert len(receipts) == 1
+        assert receipts[0]['filename'] == "invoice_001.pdf"
+        assert receipts[0]['file_location'] == "/uploads/receipts/invoice_001.pdf"
+        assert receipts[0]['id'] == receipt_id
+    
+        def test_add_multiple_receipts(self, db):
+            """Test adding multiple receipts"""
+            id1 = db.add_receipt("receipt1.pdf", "/uploads/receipt1.pdf")
+            id2 = db.add_receipt("receipt2.jpg", "/uploads/receipt2.jpg")
+            id3 = db.add_receipt("invoice.pdf", "/uploads/invoice.pdf")
+            
+            receipts = db.get_receipts()
+            
+            assert len(receipts) == 3
+            
+            # Verify all receipts are present with correct data
+            receipt_data = {r['id']: r for r in receipts}
+            
+            assert id1 in receipt_data
+            assert receipt_data[id1]['filename'] == "receipt1.pdf"
+            assert receipt_data[id1]['file_location'] == "/uploads/receipt1.pdf"
+            
+            assert id2 in receipt_data
+            assert receipt_data[id2]['filename'] == "receipt2.jpg"
+            assert receipt_data[id2]['file_location'] == "/uploads/receipt2.jpg"
+            
+            assert id3 in receipt_data
+            assert receipt_data[id3]['filename'] == "invoice.pdf"
+            assert receipt_data[id3]['file_location'] == "/uploads/invoice.pdf"
+            
+            # Verify all have uploaded_at timestamps
+            for receipt in receipts:
+                assert receipt['uploaded_at'] is not None
+    
+    def test_get_receipts_empty(self, db):
+        """Test getting receipts when none exist"""
+        receipts = db.get_receipts()
+        
+        assert receipts == []
+        assert isinstance(receipts, list)
+    
+    def test_receipt_has_uploaded_at_timestamp(self, db):
+        """Test that receipts have uploaded_at timestamp"""
+        receipt_id = db.add_receipt("test.pdf", "/path/to/test.pdf")
+        receipts = db.get_receipts()
+        
+        assert len(receipts) == 1
+        assert receipts[0]['uploaded_at'] is not None
+        # Verify it's a recent timestamp
+        assert isinstance(receipts[0]['uploaded_at'], str)
+    
+    # ==================== TRANSACTION TESTS ====================
+    
+    def test_add_transaction_minimal(self, db):
+        """Test adding a transaction with minimal fields"""
+        # Setup: create accounts
+        source_acc = db.add_account("Checking", "checking")
+        dest_acc = db.add_account("Savings", "savings")
+        
+        # Add transaction
+        transaction_id = db.add_transaction(
+            transaction_date="2024-01-15",
+            amount=100.50,
+            source_account_id=source_acc,
+            destination_account_id=dest_acc
+        )
+        
+        assert transaction_id is not None
+        assert transaction_id > 0
+        
+        # Verify it was saved
+        transaction = db.get_transaction_by_id(transaction_id)
+        assert transaction is not None
+        assert transaction['amount'] == 100.50
+        assert transaction['transaction_date'] == "2024-01-15"
+        assert transaction['source_account_id'] == source_acc
+        assert transaction['destination_account_id'] == dest_acc
+    
+    def test_add_transaction_full(self, db):
+        """Test adding a transaction with all fields"""
+        # Setup: create related records
+        source_acc = db.add_account("Bank Account", "checking")
+        dest_acc = db.add_account("Investment", "investment")
+        source_party = db.add_party("My Bank")
+        recipient_party = db.add_party("Investment Co")
+        receipt = db.add_receipt("statement.pdf", "/uploads/statement.pdf")
+        
+        # Add full transaction
+        transaction_id = db.add_transaction(
+            transaction_date="2024-02-20",
+            amount=5000.00,
+            source_account_id=source_acc,
+            destination_account_id=dest_acc,
+            source_party_id=source_party,
+            recipient_party_id=recipient_party,
+            description="Transfer to investment account",
+            cleaned_transcription="Investment transfer Q1",
+            receipt_id=receipt
+        )
+        
+        assert transaction_id is not None
+        
+        # Verify all fields
+        transaction = db.get_transaction_by_id(transaction_id)
+        assert transaction['amount'] == 5000.00
+        assert transaction['source_party_id'] == source_party
+        assert transaction['recipient_party_id'] == recipient_party
+        assert transaction['description'] == "Transfer to investment account"
+        assert transaction['cleaned_transcription'] == "Investment transfer Q1"
+        assert transaction['receipt_id'] == receipt
+    
+    def test_get_transactions_empty(self, db):
+        """Test getting transactions when none exist"""
+        transactions = db.get_transactions()
+        
+        assert transactions == []
+        assert isinstance(transactions, list)
+    
+    def test_get_transactions_multiple(self, db):
+        """Test retrieving multiple transactions"""
+        # Setup: create accounts and parties
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        party1 = db.add_party("Party A")
+        party2 = db.add_party("Party B")
+        
+        # Add multiple transactions
+        t1 = db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=100.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=party1,
+            description="Transaction 1"
+        )
+        
+        t2 = db.add_transaction(
+            transaction_date="2024-01-15",
+            amount=200.0,
+            source_account_id=acc2,
+            destination_account_id=acc1,
+            recipient_party_id=party2,
+            description="Transaction 2"
+        )
+        
+        t3 = db.add_transaction(
+            transaction_date="2024-02-01",
+            amount=150.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            description="Transaction 3"
+        )
+        
+        transactions = db.get_transactions()
+        
+        assert len(transactions) == 3
+        # Should be ordered by date DESC (newest first)
+        assert transactions[0]['id'] == t3
+        assert transactions[0]['amount'] == 150.0
+        assert transactions[1]['id'] == t2
+        assert transactions[1]['amount'] == 200.0
+        assert transactions[2]['id'] == t1
+        assert transactions[2]['amount'] == 100.0
+    
+    def test_get_transactions_with_joins(self, db):
+        """Test that get_transactions includes joined data"""
+        # Setup
+        acc1 = db.add_account("Checking")
+        acc2 = db.add_account("Savings")
+        party1 = db.add_party("Employer")
+        party2 = db.add_party("Self")
+        receipt = db.add_receipt("pay_stub.pdf", "/uploads/pay_stub.pdf")
+        
+        # Add transaction
+        transaction_id = db.add_transaction(
+            transaction_date="2024-01-31",
+            amount=3000.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=party1,
+            recipient_party_id=party2,
+            receipt_id=receipt,
+            description="Salary deposit"
+        )
+        
+        transactions = db.get_transactions()
+        
+        assert len(transactions) == 1
+        t = transactions[0]
+        
+        # Verify joined data
+        assert t['source_account_name'] == "Checking"
+        assert t['destination_account_name'] == "Savings"
+        assert t['source_party_name'] == "Employer"
+        assert t['recipient_party_name'] == "Self"
+        assert t['receipt_filename'] == "pay_stub.pdf"
+    
+    def test_get_transactions_with_limit(self, db):
+        """Test retrieving transactions with limit"""
+        # Setup
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        
+        # Add 5 transactions
+        for i in range(5):
+            db.add_transaction(
+                transaction_date=f"2024-01-{(i+1):02d}",
+                amount=float(100 * (i + 1)),
+                source_account_id=acc1,
+                destination_account_id=acc2
+            )
+        
+        # Get with limit
+        transactions = db.get_transactions(limit=2)
+        
+        assert len(transactions) == 2
+        # Should be newest first
+        assert transactions[0]['amount'] == 500.0
+        assert transactions[1]['amount'] == 400.0
+    
+    def test_get_transaction_by_id(self, db):
+        """Test retrieving a specific transaction"""
+        # Setup
+        acc1 = db.add_account("From")
+        acc2 = db.add_account("To")
+        party = db.add_party("Test Party")
+        
+        # Add transaction
+        t_id = db.add_transaction(
+            transaction_date="2024-03-10",
+            amount=250.75,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=party,
+            description="Test transaction"
+        )
+        
+        # Retrieve by ID
+        transaction = db.get_transaction_by_id(t_id)
+        
+        assert transaction is not None
+        assert transaction['id'] == t_id
+        assert transaction['amount'] == 250.75
+        assert transaction['source_party_name'] == "Test Party"
+    
+    def test_get_transaction_by_id_nonexistent(self, db):
+        """Test retrieving a non-existent transaction"""
+        transaction = db.get_transaction_by_id(999)
+        
+        assert transaction is None
+    
+    def test_transaction_with_null_optional_fields(self, db):
+        """Test that optional fields can be NULL"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        
+        # Add transaction without optional fields
+        t_id = db.add_transaction(
+            transaction_date="2024-01-10",
+            amount=50.0,
+            source_account_id=acc1,
+            destination_account_id=acc2
+            # All optional fields omitted
+        )
+        
+        transaction = db.get_transaction_by_id(t_id)
+        
+        assert transaction['source_party_id'] is None
+        assert transaction['recipient_party_id'] is None
+        assert transaction['description'] is None
+        assert transaction['cleaned_transcription'] is None
+        assert transaction['receipt_id'] is None
+        assert transaction['source_party_name'] is None
+        assert transaction['recipient_party_name'] is None
+        assert transaction['receipt_filename'] is None
+    
+    def test_transaction_foreign_key_constraint_accounts(self, db):
+        """Test that transaction requires valid accounts"""
+        with pytest.raises(Exception):
+            # Try to create transaction with non-existent account
+            db.add_transaction(
+                transaction_date="2024-01-01",
+                amount=100.0,
+                source_account_id=999,  # Non-existent
+                destination_account_id=1000  # Non-existent
+            )
+    
+    def test_transaction_cascade_set_null_party(self, db):
+        """Test that deleting a party sets transaction party_id to NULL"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        party = db.add_party("Test Party")
+        
+        # Add transaction with party
+        t_id = db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=100.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            source_party_id=party
+        )
+        
+        # Verify party is set
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['source_party_id'] == party
+        
+        # Delete the party
+        conn = db.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM parties WHERE id = ?', (party,))
+        conn.commit()
+        conn.close()
+        
+        # Verify transaction's party_id is now NULL
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['source_party_id'] is None
+    
+    def test_transaction_cascade_set_null_receipt(self, db):
+        """Test that deleting a receipt sets transaction receipt_id to NULL"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        receipt = db.add_receipt("test.pdf", "/path/test.pdf")
+        
+        # Add transaction with receipt
+        t_id = db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=100.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            receipt_id=receipt
+        )
+        
+        # Verify receipt is set
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['receipt_id'] == receipt
+        
+        # Delete the receipt
+        conn = db.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('DELETE FROM receipts WHERE id = ?', (receipt,))
+        conn.commit()
+        conn.close()
+        
+        # Verify transaction's receipt_id is now NULL
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['receipt_id'] is None
+    
+    def test_transaction_amount_can_be_negative(self, db):
+        """Test that transaction amount can be negative (e.g., refunds)"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        
+        # Add transaction with negative amount
+        t_id = db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=-50.0,
+            source_account_id=acc1,
+            destination_account_id=acc2,
+            description="Refund"
+        )
+        
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['amount'] == -50.0
+    
+    def test_transaction_amount_can_be_decimal(self, db):
+        """Test that transaction amount supports decimal values"""
+        acc1 = db.add_account("Account 1")
+        acc2 = db.add_account("Account 2")
+        
+        # Add transaction with precise decimal
+        t_id = db.add_transaction(
+            transaction_date="2024-01-01",
+            amount=123.456,
+            source_account_id=acc1,
+            destination_account_id=acc2
+        )
+        
+        transaction = db.get_transaction_by_id(t_id)
+        assert transaction['amount'] == 123.456
+    
+    # ==================== INTEGRATION TESTS ====================
+    
+    def test_full_financial_workflow(self, db):
+        """Test a complete workflow with all financial entities"""
+        # Create parties
+        employer = db.add_party("Tech Corp")
+        self_party = db.add_party("Myself")
+        utility_company = db.add_party("Electric Co")
+        
+        # Create accounts
+        checking = db.add_account("Checking", "checking")
+        savings = db.add_account("Savings", "savings")
+        
+        # Create receipts
+        pay_stub = db.add_receipt("pay_stub_jan.pdf", "/receipts/pay_stub_jan.pdf")
+        utility_bill = db.add_receipt("electric_bill.pdf", "/receipts/electric_bill.pdf")
+        
+        # Add transactions
+        # Salary deposit
+        salary_tx = db.add_transaction(
+            transaction_date="2024-01-31",
+            amount=5000.0,
+            source_account_id=checking,
+            destination_account_id=checking,
+            source_party_id=employer,
+            recipient_party_id=self_party,
+            description="Monthly salary",
+            cleaned_transcription="Salary Jan 2024",
+            receipt_id=pay_stub
+        )
+        
+        # Savings transfer
+        savings_tx = db.add_transaction(
+            transaction_date="2024-02-01",
+            amount=1000.0,
+            source_account_id=checking,
+            destination_account_id=savings,
+            description="Monthly savings"
+        )
+        
+        # Utility payment
+        utility_tx = db.add_transaction(
+            transaction_date="2024-02-15",
+            amount=150.0,
+            source_account_id=checking,
+            destination_account_id=checking,
+            source_party_id=self_party,
+            recipient_party_id=utility_company,
+            description="Electric bill",
+            receipt_id=utility_bill
+        )
+        
+        # Verify all transactions
+        transactions = db.get_transactions()
+        assert len(transactions) == 3
+        
+        # Verify totals
+        total = sum(t['amount'] for t in transactions)
+        assert total == 6150.0
+        
+        # Verify relationships
+        salary = db.get_transaction_by_id(salary_tx)
+        assert salary['source_party_name'] == "Tech Corp"
+        assert salary['receipt_filename'] == "pay_stub_jan.pdf"
+        
+        utility = db.get_transaction_by_id(utility_tx)
+        assert utility['recipient_party_name'] == "Electric Co"
+        assert utility['receipt_filename'] == "electric_bill.pdf"
+    
+    def test_multiple_transactions_per_party(self, db):
+        """Test that a party can have multiple transactions"""
+        party = db.add_party("Regular Customer")
+        acc1 = db.add_account("Business Account")
+        acc2 = db.add_account("Customer Account")
+        
+        # Add multiple transactions with same party
+        for i in range(5):
+            db.add_transaction(
+                transaction_date=f"2024-01-{(i+1):02d}",
+                amount=float(100 * (i + 1)),
+                source_account_id=acc1,
+                destination_account_id=acc2,
+                source_party_id=party
+            )
+        
+        # Get all transactions
+        transactions = db.get_transactions()
+        
+        # Verify all have same source party
+        party_transactions = [t for t in transactions if t['source_party_id'] == party]
+        assert len(party_transactions) == 5
+        
+        # Verify total amount
+        total = sum(t['amount'] for t in party_transactions)
+        assert total == 1500.0  # 100 + 200 + 300 + 400 + 500

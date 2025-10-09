@@ -50,6 +50,66 @@ class Database:
         conn.close()
         print("✓ Upload tables initialized")
     
+    def create_financial_tables(self):
+        """Create tables for financial transactions, accounts, parties, and receipts"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # Parties table (source/recipient of transactions)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS parties (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Accounts table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                account_type TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Receipts table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                file_location TEXT NOT NULL,
+                uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Transactions table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_date DATE NOT NULL,
+                amount REAL NOT NULL,
+                source_account_id INTEGER NOT NULL,
+                destination_account_id INTEGER NOT NULL,
+                source_party_id INTEGER,
+                recipient_party_id INTEGER,
+                description TEXT,
+                cleaned_transcription TEXT,
+                receipt_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (source_account_id) REFERENCES accounts (id) ON DELETE RESTRICT,
+                FOREIGN KEY (destination_account_id) REFERENCES accounts (id) ON DELETE RESTRICT,
+                FOREIGN KEY (source_party_id) REFERENCES parties (id) ON DELETE SET NULL,
+                FOREIGN KEY (recipient_party_id) REFERENCES parties (id) ON DELETE SET NULL,
+                FOREIGN KEY (receipt_id) REFERENCES receipts (id) ON DELETE SET NULL
+            )
+        ''')
+        
+        conn.commit()
+        conn.close()
+        print("✓ Financial tables initialized")
+    
     def init_db(self):
         """Create all tables"""
         conn = self.get_connection()
@@ -69,6 +129,10 @@ class Database:
         
         # Create upload tables
         self.create_uploads_table()
+        
+        # Create financial tables
+        self.create_financial_tables()
+        
         print("✓ Database initialized")
     
     def save_upload(self, filename, file_type, df):
@@ -221,3 +285,172 @@ class Database:
         conn.close()
         
         return deleted > 0
+    
+    # ==================== Financial Tables Methods ====================
+    
+    def add_party(self, name):
+        """Add a new party (source or recipient)"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            'INSERT INTO parties (name) VALUES (?)',
+            (name,)
+        )
+        
+        conn.commit()
+        party_id = cursor.lastrowid
+        conn.close()
+        
+        return party_id
+    
+    def add_account(self, name, account_type=None):
+        """Add a new account"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            'INSERT INTO accounts (name, account_type) VALUES (?, ?)',
+            (name, account_type)
+        )
+        
+        conn.commit()
+        account_id = cursor.lastrowid
+        conn.close()
+        
+        return account_id
+    
+    def add_receipt(self, filename, file_location):
+        """Add a new receipt"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            'INSERT INTO receipts (filename, file_location) VALUES (?, ?)',
+            (filename, file_location)
+        )
+        
+        conn.commit()
+        receipt_id = cursor.lastrowid
+        conn.close()
+        
+        return receipt_id
+    
+    def add_transaction(self, transaction_date, amount, source_account_id, 
+                       destination_account_id, source_party_id=None, 
+                       recipient_party_id=None, description=None, 
+                       cleaned_transcription=None, receipt_id=None):
+        """Add a new financial transaction"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute('''
+                INSERT INTO transactions 
+                (transaction_date, amount, source_account_id, destination_account_id,
+                 source_party_id, recipient_party_id, description, cleaned_transcription, receipt_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (transaction_date, amount, source_account_id, destination_account_id,
+                  source_party_id, recipient_party_id, description, cleaned_transcription, receipt_id))
+            
+            conn.commit()
+            transaction_id = cursor.lastrowid
+            conn.close()
+            
+            return transaction_id
+        except Exception as e:
+            conn.rollback()
+            conn.close()
+            raise e
+    
+    def get_transactions(self, limit=None):
+        """Retrieve all transactions"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        query = '''
+            SELECT t.*, 
+                   sa.name as source_account_name,
+                   da.name as destination_account_name,
+                   sp.name as source_party_name,
+                   rp.name as recipient_party_name,
+                   r.filename as receipt_filename
+            FROM transactions t
+            LEFT JOIN accounts sa ON t.source_account_id = sa.id
+            LEFT JOIN accounts da ON t.destination_account_id = da.id
+            LEFT JOIN parties sp ON t.source_party_id = sp.id
+            LEFT JOIN parties rp ON t.recipient_party_id = rp.id
+            LEFT JOIN receipts r ON t.receipt_id = r.id
+            ORDER BY t.transaction_date DESC
+        '''
+        
+        if limit:
+            query += f' LIMIT {limit}'
+        
+        cursor.execute(query)
+        transactions = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return transactions
+    
+    def get_transaction_by_id(self, transaction_id):
+        """Retrieve a specific transaction"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT t.*,
+                   sa.name as source_account_name,
+                   da.name as destination_account_name,
+                   sp.name as source_party_name,
+                   rp.name as recipient_party_name,
+                   r.filename as receipt_filename
+            FROM transactions t
+            LEFT JOIN accounts sa ON t.source_account_id = sa.id
+            LEFT JOIN accounts da ON t.destination_account_id = da.id
+            LEFT JOIN parties sp ON t.source_party_id = sp.id
+            LEFT JOIN parties rp ON t.recipient_party_id = rp.id
+            LEFT JOIN receipts r ON t.receipt_id = r.id
+            WHERE t.id = ?
+        ''', (transaction_id,))
+        
+        transaction = cursor.fetchone()
+        conn.close()
+        
+        return dict(transaction) if transaction else None
+    
+    def get_accounts(self):
+        """Retrieve all accounts"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT id, name, account_type, created_at FROM accounts ORDER BY name')
+        
+        accounts = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return accounts
+    
+    def get_parties(self):
+        """Retrieve all parties"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT id, name, created_at FROM parties ORDER BY name')
+        
+        parties = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return parties
+    
+    def get_receipts(self):
+        """Retrieve all receipts"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT id, filename, file_location, uploaded_at FROM receipts ORDER BY uploaded_at DESC')
+        
+        receipts = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return receipts
