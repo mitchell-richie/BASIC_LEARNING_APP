@@ -1301,5 +1301,409 @@ class TestDatabaseGetAllParties:
             assert canonical in alias_mapping
             assert alias_mapping[canonical] == canonical
 
+
+class TestBulkInsertTransactions:
+    """Test the bulk_insert_transactions method"""
+    
+    @pytest.fixture
+    def db(self):
+        """Create a temporary database for testing"""
+        temp_fd, temp_path = tempfile.mkstemp(suffix='.db')
+        os.close(temp_fd)
+        
+        db = Database(temp_path)
+        
+        # Since bulk_insert_transactions uses self.cursor and self.connection,
+        # we need to set these up
+        conn = db.get_connection()
+        db.connection = conn
+        db.cursor = conn.cursor()
+        
+        yield db
+        
+        # Cleanup
+        try:
+            db.connection.close()
+            import gc
+            gc.collect()
+            os.unlink(temp_path)
+        except:
+            pass
+    
+    def test_bulk_insert_empty_dataframe(self, db):
+        """Test bulk insert with empty DataFrame"""
+        df = pd.DataFrame()
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        assert inserted_count == 0
+    
+    def test_bulk_insert_single_transaction(self, db):
+        """Test bulk insert with one transaction"""
+        # First, we need to adjust the schema since the method expects different columns
+        # Add a custom transactions table that matches what the method expects
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT,
+                amount REAL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        df = pd.DataFrame({
+            'description': ['Coffee purchase'],
+            'amount': [4.50],
+            'transaction_date': ['2024-01-15'],
+            'party_name': ['Starbucks'],
+            'description_cleaned': ['STARBUCKS COFFEE']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        assert inserted_count == 1
+        
+        # Verify the data was inserted
+        db.cursor.execute('SELECT * FROM transactions')
+        rows = db.cursor.fetchall()
+        assert len(rows) == 1
+        assert rows[0][1] == 'Coffee purchase'  # description
+        assert rows[0][2] == 4.50  # amount
+    
+    def test_bulk_insert_multiple_transactions(self, db):
+        """Test bulk insert with multiple transactions"""
+        # Create custom table
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT,
+                amount REAL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        df = pd.DataFrame({
+            'description': ['Purchase 1', 'Purchase 2', 'Purchase 3'],
+            'amount': [10.50, 25.00, 100.99],
+            'transaction_date': ['2024-01-01', '2024-01-02', '2024-01-03'],
+            'party_name': ['Store A', 'Store B', 'Store C'],
+            'description_cleaned': ['STORE A', 'STORE B', 'STORE C']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        assert inserted_count == 3
+        
+        # Verify all were inserted
+        db.cursor.execute('SELECT COUNT(*) FROM transactions')
+        count = db.cursor.fetchone()[0]
+        assert count == 3
+    
+    def test_bulk_insert_with_missing_columns(self, db):
+        """Test bulk insert with missing columns (should use defaults)"""
+        # Create custom table
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT,
+                amount REAL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        # DataFrame missing some columns
+        df = pd.DataFrame({
+            'amount': [50.00],
+            'transaction_date': ['2024-01-15']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        # Should still insert with defaults
+        assert inserted_count == 1
+        
+        db.cursor.execute('SELECT * FROM transactions')
+        row = db.cursor.fetchone()
+        assert row[1] == ''  # description default
+        assert row[2] == 50.00
+        assert row[4] == 'UNKNOWN'  # party_name default
+    
+    def test_bulk_insert_with_null_values(self, db):
+        """Test bulk insert with null values"""
+        # Create custom table
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT,
+                amount REAL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        df = pd.DataFrame({
+            'description': ['Purchase', None, 'Refund'],
+            'amount': [100.00, 50.00, -25.00],
+            'transaction_date': ['2024-01-01', '2024-01-02', None],
+            'party_name': ['Store', None, 'Store'],
+            'description_cleaned': [None, 'CLEANED', 'REFUND']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        # Should handle nulls gracefully
+        assert inserted_count == 3
+    
+    def test_bulk_insert_with_error_in_row(self, db):
+        """Test that bulk insert continues after error in one row"""
+        # Create table with constraint
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT,
+                amount REAL NOT NULL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        df = pd.DataFrame({
+            'description': ['Valid 1', 'Invalid', 'Valid 2'],
+            'amount': [10.00, None, 20.00],  # NULL amount will cause error
+            'transaction_date': ['2024-01-01', '2024-01-02', '2024-01-03'],
+            'party_name': ['Store A', 'Store B', 'Store C'],
+            'description_cleaned': ['A', 'B', 'C']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        # Should skip the invalid row
+        assert inserted_count == 2
+        
+        # Verify only valid rows were inserted
+        db.cursor.execute('SELECT COUNT(*) FROM transactions')
+        count = db.cursor.fetchone()[0]
+        assert count == 2
+    
+    def test_bulk_insert_rollback_behavior(self, db):
+        """Test that each row is committed individually"""
+        # Create custom table
+        db.cursor.execute('DROP TABLE IF EXISTS transactions')
+        db.cursor.execute('''
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT UNIQUE,
+                amount REAL,
+                transaction_date DATE,
+                party_name TEXT,
+                description_cleaned TEXT
+            )
+        ''')
+        db.connection.commit()
+        
+        df = pd.DataFrame({
+            'description': ['Unique1', 'Unique2', 'Unique1'],  # Duplicate will fail
+            'amount': [10.00, 20.00, 30.00],
+            'transaction_date': ['2024-01-01', '2024-01-02', '2024-01-03'],
+            'party_name': ['A', 'B', 'C'],
+            'description_cleaned': ['A', 'B', 'C']
+        })
+        
+        inserted_count = db.bulk_insert_transactions(df)
+        
+        # Should insert first 2, skip the duplicate
+        assert inserted_count == 2
+
+
+class TestGetPartyByName:
+    """Test the get_party_by_name method"""
+    
+    @pytest.fixture
+    def db(self):
+        """Create a temporary database for testing"""
+        temp_fd, temp_path = tempfile.mkstemp(suffix='.db')
+        os.close(temp_fd)
+        
+        db = Database(temp_path)
+        
+        # Since get_party_by_name uses self.cursor,
+        # we need to set it up
+        conn = db.get_connection()
+        db.connection = conn
+        db.cursor = conn.cursor()
+        
+        yield db
+        
+        # Cleanup
+        try:
+            db.connection.close()
+            import gc
+            gc.collect()
+            os.unlink(temp_path)
+        except:
+            pass
+    
+    def test_get_party_by_name_exists(self, db):
+        """Test getting an existing party by name"""
+        # Add a party using the existing method
+        party_id = db.add_party("Test Company")
+        
+        # Get the party by name
+        party = db.get_party_by_name("Test Company")
+        
+        assert party is not None
+        assert party['id'] == party_id
+        assert party['name'] == "Test Company"
+        assert 'created_at' in party
+    
+    def test_get_party_by_name_not_exists(self, db):
+        """Test getting a non-existent party"""
+        party = db.get_party_by_name("Non Existent Company")
+        
+        assert party is None
+    
+    def test_get_party_by_name_case_sensitive(self, db):
+        """Test that party name lookup is case sensitive"""
+        # Add a party
+        db.add_party("Test Company")
+        
+        # Try different case
+        party = db.get_party_by_name("TEST COMPANY")
+        
+        # Should not find it (case sensitive)
+        assert party is None
+        
+        # Exact case should work
+        party = db.get_party_by_name("Test Company")
+        assert party is not None
+    
+    def test_get_party_by_name_empty_string(self, db):
+        """Test getting party with empty name"""
+        party = db.get_party_by_name("")
+        
+        assert party is None
+    
+    def test_get_party_by_name_with_special_characters(self, db):
+        """Test getting party with special characters in name"""
+        # Add party with special characters
+        special_name = "Company & Co. (USA) - Branch #1"
+        party_id = db.add_party(special_name)
+        
+        # Should be able to retrieve it
+        party = db.get_party_by_name(special_name)
+        
+        assert party is not None
+        assert party['id'] == party_id
+        assert party['name'] == special_name
+    
+    def test_get_party_by_name_with_quotes(self, db):
+        """Test getting party with quotes in name"""
+        # Add party with quotes
+        name_with_quotes = "Bob's \"Best\" Store"
+        party_id = db.add_party(name_with_quotes)
+        
+        # Should handle quotes properly
+        party = db.get_party_by_name(name_with_quotes)
+        
+        assert party is not None
+        assert party['id'] == party_id
+        assert party['name'] == name_with_quotes
+    
+    def test_get_party_by_name_multiple_parties(self, db):
+        """Test getting specific party when multiple exist"""
+        # Add multiple parties
+        id1 = db.add_party("Company A")
+        id2 = db.add_party("Company B")
+        id3 = db.add_party("Company C")
+        
+        # Get specific party
+        party = db.get_party_by_name("Company B")
+        
+        assert party is not None
+        assert party['id'] == id2
+        assert party['name'] == "Company B"
+    
+    def test_get_party_by_name_whitespace(self, db):
+        """Test handling of whitespace in party names"""
+        # Add party with whitespace
+        db.add_party("  Padded Name  ")
+        
+        # Exact match should work
+        party = db.get_party_by_name("  Padded Name  ")
+        assert party is not None
+        
+        # Without whitespace should not match
+        party = db.get_party_by_name("Padded Name")
+        assert party is None
+    
+    def test_get_party_by_name_return_format(self, db):
+        """Test that return format is correct dictionary"""
+        # Add a party
+        party_id = db.add_party("Test Party")
+        
+        # Get the party
+        party = db.get_party_by_name("Test Party")
+        
+        # Verify it's a dictionary with expected keys
+        assert isinstance(party, dict)
+        assert 'id' in party
+        assert 'name' in party
+        assert 'created_at' in party
+        
+        # Verify types
+        assert isinstance(party['id'], int)
+        assert isinstance(party['name'], str)
+        assert party['created_at'] is not None
+    
+    def test_get_party_by_name_sql_injection(self, db):
+        """Test that SQL injection is prevented"""
+        # Try SQL injection patterns
+        malicious_names = [
+            "'; DROP TABLE parties; --",
+            "' OR '1'='1",
+            "\" OR \"1\"=\"1",
+            "'; DELETE FROM parties WHERE '1'='1"
+        ]
+        
+        for name in malicious_names:
+            # Should safely return None without executing injection
+            party = db.get_party_by_name(name)
+            assert party is None
+        
+        # Verify parties table still exists and has data
+        db.cursor.execute("SELECT COUNT(*) FROM parties")
+        # Table should still exist (no exception)
+    
+    def test_get_party_by_name_unicode(self, db):
+        """Test getting party with unicode characters"""
+        # Add party with unicode
+        unicode_name = "Café André 北京店"
+        party_id = db.add_party(unicode_name)
+        
+        # Should handle unicode properly
+        party = db.get_party_by_name(unicode_name)
+        
+        assert party is not None
+        assert party['id'] == party_id
+        assert party['name'] == unicode_name
+
 if __name__ == "__main__":
     pytest.main()

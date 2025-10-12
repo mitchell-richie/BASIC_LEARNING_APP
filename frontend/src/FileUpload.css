@@ -410,3 +410,169 @@
     padding: 8px;
   }
 }
+
+/* Account Selection Styles */
+.account-selector-section {
+  background: #f8f9fa;
+  border: 2px solid #e9ecef;
+  border-radius: 10px;
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+.account-selector-section h3 {
+  margin: 0 0 15px 0;
+  color: #495057;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.account-selector {
+  display: flex;
+  gap: 10px;
+}
+
+.account-select {
+  flex: 1;
+  padding: 12px 15px;
+  border: 2px solid #dee2e6;
+  border-radius: 8px;
+  font-size: 15px;
+  background: white;
+  color: #495057;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.account-select:hover:not(:disabled) {
+  border-color: #667eea;
+}
+
+.account-select:focus {
+  outline: none;
+  border-color: #667eea;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+}
+
+.account-select:disabled {
+  background: #f1f3f5;
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.account-select option {
+  padding: 10px;
+}
+
+.account-select option[value="new"] {
+  font-weight: 600;
+  color: #667eea;
+  border-top: 1px solid #dee2e6;
+}
+
+/* New Account Form */
+.new-account-form {
+  animation: slideDown 0.3s ease;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.form-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.account-input,
+.account-type-input {
+  flex: 1;
+  padding: 12px 15px;
+  border: 2px solid #dee2e6;
+  border-radius: 8px;
+  font-size: 15px;
+  transition: all 0.2s;
+}
+
+.account-input {
+  flex: 2;
+}
+
+.account-type-input {
+  flex: 1;
+}
+
+.account-input:focus,
+.account-type-input:focus {
+  outline: none;
+  border-color: #667eea;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+}
+
+.form-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.save-account-btn,
+.cancel-account-btn {
+  padding: 10px 20px;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.save-account-btn {
+  background: #48bb78;
+  color: white;
+}
+
+.save-account-btn:hover:not(:disabled) {
+  background: #38a169;
+}
+
+.save-account-btn:disabled {
+  background: #cbd5e0;
+  cursor: not-allowed;
+}
+
+.cancel-account-btn {
+  background: #e2e8f0;
+  color: #4a5568;
+}
+
+.cancel-account-btn:hover {
+  background: #cbd5e0;
+}
+
+/* Responsive adjustments */
+@media (max-width: 600px) {
+  .form-row {
+    flex-direction: column;
+  }
+
+  .account-input,
+  .account-type-input {
+    width: 100%;
+  }
+
+  .form-actions {
+    flex-direction: column;
+  }
+
+  .save-account-btn,
+  .cancel-account-btn {
+    width: 100%;
+  }
+}

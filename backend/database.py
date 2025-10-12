@@ -1,12 +1,13 @@
 import sqlite3
 from datetime import datetime
+from typing import Optional, Union, Dict
 from pathlib import Path
 import json
 import pandas as pd
 import numpy as np
 
 class Database:
-    def __init__(self, db_path="data.db"):
+    def __init__(self, db_path: Union[Path, str] = "data.db"):
         """Initialize database connection"""
         self.db_path = db_path
         self.init_db()
@@ -14,10 +15,12 @@ class Database:
     def get_connection(self):
         """Create a database connection"""
         conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row  # Return rows as dictionaries
+        self.connection = conn
+        self.cursor = self.connection.cursor()
+        self.connection.row_factory = sqlite3.Row  # Return rows as dictionaries
         # Enable foreign keys for cascade delete to work
-        conn.execute('PRAGMA foreign_keys = ON')
-        return conn
+        self.connection.execute('PRAGMA foreign_keys = ON')
+        return self.connection
     
     def create_uploads_table(self):
         """Create table for storing uploaded file info"""
@@ -515,3 +518,58 @@ class Database:
         conn.close()
         
         return receipts
+    
+    def bulk_insert_transactions(self, df) -> int:
+        
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        """Bulk insert transactions from DataFrame"""
+        inserted_count = 0
+        
+        for index, row in df.iterrows():
+            try:
+                # Convert pandas Series to tuple in the correct order
+                # Adjust these column names to match your DataFrame structure
+                transaction_data = (
+                    row.get('description', ''),
+                    row.get('amount', 0.0),
+                    row.get('transaction_date', None),
+                    row.get('party_name', 'UNKNOWN'),
+                    row.get('description_cleaned', ''),
+                    # Add other columns as needed
+                )
+                
+                # Insert query - adjust column names to match your database schema
+                query = """
+                    INSERT INTO transactions (description, amount, transaction_date, party_name, description_cleaned)
+                    VALUES (?, ?, ?, ?, ?)
+                """
+                
+                cursor.execute(query, transaction_data)
+                inserted_count += 1
+                
+            except Exception as e:
+                # logger.error(f"Error inserting row {index}: {e}")
+                continue
+        
+        conn.commit()
+        # logger.info(f"Bulk insert completed: {inserted_count} transactions inserted, {len(df) - inserted_count} skipped")
+        return inserted_count
+    
+    def get_party_by_name(self, name: str) -> Optional[Dict]:
+
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        """Get party by name"""
+        query = "SELECT * FROM parties WHERE name = ?"
+        cursor.execute(query, (name,))
+        row = cursor.fetchone()
+        
+        if row:
+            # Get column names from cursor description
+            columns = [description[0] for description in cursor.description]
+            return dict(zip(columns, row))
+        
+        return None

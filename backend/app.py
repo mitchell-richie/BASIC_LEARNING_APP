@@ -138,6 +138,7 @@ def health_check():
 def upload_file():
     """Handle file upload with custom starting row"""
     try:
+        account_id = request.form.get('account_id')
         preview_rows = request.args.get('preview_rows', default=20, type=int)
         preview_rows = min(preview_rows, 100)
         preview_rows = max(preview_rows, 1)
@@ -402,6 +403,33 @@ def delete_upload(upload_id):
             'success': False,
             'error': str(e)
         }), 500
+    
+# Get all accounts
+@app.route('/api/accounts', methods=['GET'])
+def get_accounts():
+    database = get_db()
+    accounts = database.get_accounts()
+    return jsonify({'accounts': accounts})
+
+# Create new account
+@app.route('/api/accounts', methods=['POST'])
+def create_account():
+    data = request.json
+    name = data.get('name')
+    account_type = data.get('account_type')
+    
+    if not name:
+        return jsonify({'error': 'Account name is required'}), 400
+    
+    database = get_db()
+    account_id = database.add_account(name, account_type)
+    account = {
+        'id': account_id,
+        'name': name,
+        'account_type': account_type
+    }
+    
+    return jsonify({'account': account}), 201
 
 # --- RUN SERVER ---
 
